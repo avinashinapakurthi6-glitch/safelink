@@ -12,15 +12,15 @@ export default function ContactsConfig({ contacts, onSaveContacts }: ContactsCon
   const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
   const [customMessage, setCustomMessage] = useState(
-    'emergency: live location: [MAP_LINK]'
+    'SOS: [MAP_LINK]'
   );
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
 
   const messageTemplates = [
     {
-      label: '🚨 Emergency Live Location',
-      text: 'emergency: live location: [MAP_LINK]'
+      label: '🚨 Short SOS Alert',
+      text: 'SOS: [MAP_LINK]'
     }
   ];
 
@@ -43,7 +43,7 @@ export default function ContactsConfig({ contacts, onSaveContacts }: ContactsCon
       name: name.trim(),
       phone: phone.trim(),
       email: email.trim(),
-      customMessage: customMessage.trim() || 'emergency: live location: [MAP_LINK]',
+      customMessage: customMessage.trim() || 'SOS: [MAP_LINK]',
       isActive: true
     };
 
@@ -255,6 +255,10 @@ export default function ContactsConfig({ contacts, onSaveContacts }: ContactsCon
               onChange={(e) => setCustomMessage(e.target.value)}
               className="w-full text-xs px-3 py-2 bg-slate-950 border border-slate-850 focus:border-red-500/55 rounded-xl text-slate-100 outline-none transition resize-none font-sans"
             />
+
+            <p className="text-[9px] text-amber-500/80 leading-relaxed font-medium">
+              💡 Keep your message under 160 characters and avoid emojis inside SMS text to prevent Twilio multi-segment charges and optimize billing credits.
+            </p>
 
             {/* Quick message templates */}
             <div className="flex flex-wrap gap-1.5 pt-1">

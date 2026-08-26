@@ -10,6 +10,8 @@ import DecoyNews from './components/DecoyNews';
 import NgosConfig from './components/NgosConfig';
 import SharedSOSRoom from './components/SharedSOSRoom';
 import CommunityAlerts from './components/CommunityAlerts';
+import SettingsConfig from './components/SettingsConfig';
+import AndroidFakeCall from './components/AndroidFakeCall';
 import { DEFAULT_NGOS, DEFAULT_POLICE_STATIONS, calculateDistance } from './utils/geo';
 import { 
   auth, 
@@ -26,7 +28,8 @@ import { onAuthStateChanged, User } from 'firebase/auth';
 import { 
   Shield, Heart, Mic, Zap, Info, Radio, Eye, EyeOff,
   Bell, VolumeX, Mail, Smartphone, RefreshCw, X, AlertTriangle, ShieldCheck, ShieldAlert,
-  Building2, LogIn, LogOut, User as UserIcon, ChevronDown, ChevronUp, Copy, ExternalLink, Check
+  Building2, LogIn, LogOut, User as UserIcon, ChevronDown, ChevronUp, Copy, ExternalLink, Check, Download,
+  Sliders
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 
@@ -78,7 +81,7 @@ const deduplicateById = <T extends { id: string }>(arr: T[]): T[] => {
 
 export default function App() {
   // Navigation
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'contacts' | 'audio' | 'widgets' | 'guides' | 'ngos' | 'community-alerts'>('dashboard');
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'contacts' | 'audio' | 'widgets' | 'guides' | 'ngos' | 'community-alerts' | 'settings'>('dashboard');
 
   // Firebase Auth States
   const [user, setUser] = useState<User | null>(null);
@@ -107,6 +110,100 @@ export default function App() {
   const [copiedLink, setCopiedLink] = useState(false);
   const [currentPlayingId, setCurrentPlayingId] = useState<string | null>(null);
   const audioPlayerRef = useRef<HTMLAudioElement | null>(null);
+
+  // Android & PWA App Installation States
+  const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
+  const [isInstallable, setIsInstallable] = useState(false);
+  const [isAppInstalled, setIsAppInstalled] = useState(false);
+  const [isFakeCallOpen, setIsFakeCallOpen] = useState(false);
+  const wakeLockRef = useRef<any>(null);
+
+  // Listen for Native Hardware SOS triggers & Android back gestures
+  useEffect(() => {
+    const handleNativeHardwareSOS = () => {
+      triggerSOS('Native Android Hardware Volume Panic');
+    };
+
+    const handlePopState = () => {
+      if (isFakeCallOpen) {
+        setIsFakeCallOpen(false);
+        return;
+      }
+      if (settings.isStealthMode) {
+        setSettings(prev => ({ ...prev, isStealthMode: false }));
+        return;
+      }
+      if (activeTab !== 'dashboard') {
+        setActiveTab('dashboard');
+      }
+    };
+
+    window.addEventListener('native-hardware-sos', handleNativeHardwareSOS);
+    window.addEventListener('popstate', handlePopState);
+
+    return () => {
+      window.removeEventListener('native-hardware-sos', handleNativeHardwareSOS);
+      window.removeEventListener('popstate', handlePopState);
+    };
+  }, [isFakeCallOpen, settings.isStealthMode, activeTab]);
+
+  // Listen for Android PWA install prompt
+  useEffect(() => {
+    const handleBeforeInstallPrompt = (e: Event) => {
+      e.preventDefault();
+      setDeferredPrompt(e);
+      setIsInstallable(true);
+    };
+
+    const handleAppInstalled = () => {
+      setIsAppInstalled(true);
+      setIsInstallable(false);
+      setDeferredPrompt(null);
+    };
+
+    window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
+    window.addEventListener('appinstalled', handleAppInstalled);
+
+    if (window.matchMedia('(display-mode: standalone)').matches) {
+      setIsAppInstalled(true);
+    }
+
+    return () => {
+      window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
+      window.removeEventListener('appinstalled', handleAppInstalled);
+    };
+  }, []);
+
+  const handleInstallApp = async () => {
+    if (deferredPrompt) {
+      deferredPrompt.prompt();
+      const { outcome } = await deferredPrompt.userChoice;
+      if (outcome === 'accepted') {
+        setIsInstallable(false);
+      }
+      setDeferredPrompt(null);
+    } else {
+      setActiveTab('widgets');
+    }
+  };
+
+  // Screen Wake Lock helper for active Android emergency tracking
+  const acquireWakeLock = async () => {
+    if ('wakeLock' in navigator) {
+      try {
+        wakeLockRef.current = await (navigator as any).wakeLock.request('screen');
+      } catch (err) {
+        console.warn('Wake Lock request failed:', err);
+      }
+    }
+  };
+
+  const releaseWakeLock = () => {
+    if (wakeLockRef.current) {
+      wakeLockRef.current.release().catch(() => {});
+      wakeLockRef.current = null;
+    }
+  };
 
   // Load state from LocalStorage on mount & listen to Firebase Auth
   useEffect(() => {
@@ -194,8 +291,26 @@ export default function App() {
       }
     });
 
+    // Fetch exact current position immediately on app startup to center maps and safety systems on user's live location
+    if ('geolocation' in navigator) {
+      navigator.geolocation.getCurrentPosition(
+        (position) => {
+          const { latitude, longitude } = position.coords;
+          setLatestCoords({ lat: latitude, lng: longitude });
+        },
+        (err) => {
+          console.warn('Initial app launch geolocation lock skipped:', err);
+        },
+        { enableHighAccuracy: true, timeout: 6000 }
+      );
+    }
+
     if (params.get('trigger') === 'sos' || params.get('widget') === '1') {
       triggerSOS('Rapid One-Tap Widget Bypass');
+    }
+
+    if (params.get('fakecall') === '1') {
+      setIsFakeCallOpen(true);
     }
 
     return () => unsubscribeAuth();
@@ -315,6 +430,14 @@ export default function App() {
   const triggerSOS = (reason: string) => {
     if (isSOSActive) return;
     
+    // Android Native Hardware: Keep screen on & vibrate phone
+    acquireWakeLock();
+    if ('vibrate' in navigator) {
+      try {
+        navigator.vibrate([200, 100, 200, 100, 400]);
+      } catch (e) {}
+    }
+
     setIsSOSActive(true);
     setSosReason(reason);
     const triggerTimeStr = new Date().toLocaleTimeString();
@@ -391,7 +514,8 @@ export default function App() {
         for (const c of activeContacts) {
           if (c.phone) {
             const shareUrl = `${window.location.origin}${window.location.pathname}?shareSOS=${sessionUUID}`;
-            const smsMessage = `emergency: live location: ${shareUrl}`;
+            // Extremely short to optimize Twilio SMS credit segments (below 160 GSM-7 characters)
+            const smsMessage = `SOS Live: ${shareUrl}`;
             
             try {
               const response = await fetch('/api/send-sms', {
@@ -519,6 +643,12 @@ export default function App() {
   };
 
   const cancelSOS = () => {
+    releaseWakeLock();
+    if ('vibrate' in navigator) {
+      try {
+        navigator.vibrate(150);
+      } catch (e) {}
+    }
     if (activeSOSSessionId) {
       stopLiveSosSession(activeSOSSessionId);
     }
@@ -894,6 +1024,19 @@ export default function App() {
               </button>
             )}
 
+            {/* Android PWA Install button */}
+            {isInstallable && !isAppInstalled && (
+              <button
+                onClick={handleInstallApp}
+                className="px-3 py-1.5 bg-red-600 hover:bg-red-500 active:scale-95 text-white font-extrabold text-xs rounded-xl transition flex items-center gap-1.5 cursor-pointer shadow-lg shadow-red-950/40 border border-red-400/30 animate-pulse"
+                title="Install SafeLink as Android Native App"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Install Android App</span>
+                <span className="sm:hidden">Install</span>
+              </button>
+            )}
+
             {/* Rapid stealth trigger */}
             <button
               onClick={() => handleUpdateSettings({ ...settings, isStealthMode: true })}
@@ -919,10 +1062,10 @@ export default function App() {
       </header>
 
       {/* CORE FRAME CONTAINER */}
-      <main className="flex-1 max-w-7xl w-full mx-auto p-4 md:p-6 grid grid-cols-1 md:grid-cols-12 gap-6">
+      <main className="flex-1 max-w-7xl w-full mx-auto p-4 md:p-6 pb-28 md:pb-6 grid grid-cols-1 md:grid-cols-12 gap-6">
         
-        {/* LEFT COMPACT UTILITY BAR: NAVIGATION TABS */}
-        <div className="md:col-span-3 space-y-3 select-none">
+        {/* LEFT COMPACT UTILITY BAR: DESKTOP NAVIGATION TABS */}
+        <div className="hidden md:block md:col-span-3 space-y-3 select-none">
           <nav className="space-y-1">
             <button
               onClick={() => setActiveTab('dashboard')}
@@ -992,8 +1135,20 @@ export default function App() {
                   : 'text-slate-400 hover:bg-slate-950 hover:text-slate-200'
               }`}
             >
-              <Zap className={`w-4 h-4 ${activeTab === 'widgets' ? 'text-amber-500 fill-amber-500/10' : ''}`} />
-              <span>Lock-Screen Widget</span>
+              <Smartphone className={`w-4 h-4 ${activeTab === 'widgets' ? 'text-amber-500 fill-amber-500/10' : ''}`} />
+              <span>Android App & Widget</span>
+            </button>
+
+            <button
+              onClick={() => setActiveTab('settings')}
+              className={`w-full py-2.5 px-4 rounded-xl text-xs font-bold transition flex items-center gap-3 cursor-pointer ${
+                activeTab === 'settings'
+                  ? 'bg-slate-900 border border-slate-800 text-slate-100 shadow-md'
+                  : 'text-slate-400 hover:bg-slate-950 hover:text-slate-200'
+              }`}
+            >
+              <Sliders className={`w-4 h-4 ${activeTab === 'settings' ? 'text-emerald-400' : ''}`} />
+              <span>Voice & Shake Settings</span>
             </button>
 
             <button
@@ -1060,6 +1215,23 @@ export default function App() {
                   onAddDispatchLog={(log) => setDispatchLogs((prev) => [...prev, log])}
                   onSaveContacts={handleSaveContacts}
                   activeSOSSessionId={activeSOSSessionId}
+                  onNavigateTab={setActiveTab}
+                />
+              </motion.div>
+            )}
+
+            {activeTab === 'settings' && (
+              <motion.div
+                key="settings"
+                initial={{ opacity: 0, x: 10 }}
+                animate={{ opacity: 1, x: 0 }}
+                exit={{ opacity: 0, x: -10 }}
+                transition={{ duration: 0.15 }}
+              >
+                <SettingsConfig 
+                  settings={settings}
+                  onUpdateSettings={handleUpdateSettings}
+                  onTriggerSOS={triggerSOS}
                 />
               </motion.div>
             )}
@@ -1140,6 +1312,10 @@ export default function App() {
               >
                 <LockScreenWidget 
                   onWidgetTrigger={() => triggerSOS('Lock-Screen Widget 1-Tap Trigger')}
+                  deferredPrompt={deferredPrompt}
+                  onInstallApp={handleInstallApp}
+                  isInstallable={isInstallable}
+                  onTriggerFakeCall={() => setIsFakeCallOpen(true)}
                 />
               </motion.div>
             )}
@@ -1160,11 +1336,138 @@ export default function App() {
       </main>
 
       {/* FOOTER */}
-      <footer className="border-t border-slate-900 py-4 px-6 text-center select-none bg-slate-950/40">
+      <footer className="border-t border-slate-900 py-4 px-6 text-center select-none bg-slate-950/40 mb-16 md:mb-0">
         <p className="text-[10px] text-slate-500 font-mono tracking-wider">
           © 2026 SAFELINK HUB INC. COORDS CRYPTOGRAPHIC GUARANTEE • DEVELOPED SECURELY
         </p>
       </footer>
+
+      {/* ANDROID FLOATING ACTION BUTTON (MOBILE ONLY) */}
+      {!isSOSActive && (
+        <div className="md:hidden fixed bottom-20 right-4 z-40">
+          <button
+            onClick={() => {
+              if ('vibrate' in navigator) navigator.vibrate([150, 50, 150]);
+              triggerSOS('Android Quick FAB Panic');
+            }}
+            className="w-13 h-13 rounded-full bg-red-600 active:scale-90 text-white flex items-center justify-center shadow-2xl shadow-red-950/80 border-2 border-red-400/40 cursor-pointer animate-pulse"
+            title="Instant Panic SOS"
+          >
+            <Zap className="w-6 h-6 fill-white" />
+          </button>
+        </div>
+      )}
+
+      {/* ANDROID NATIVE BOTTOM NAVIGATION BAR (MOBILE ONLY) */}
+      <div className="md:hidden fixed bottom-0 left-0 right-0 z-50 bg-slate-950/95 backdrop-blur-lg border-t border-slate-850 px-2 py-1.5 flex items-center justify-around select-none">
+        <button
+          onClick={() => {
+            if ('vibrate' in navigator) navigator.vibrate(30);
+            setActiveTab('dashboard');
+          }}
+          className={`flex flex-col items-center justify-center py-1 px-2 rounded-xl transition cursor-pointer min-w-[58px] ${
+            activeTab === 'dashboard'
+              ? 'text-red-400 font-bold'
+              : 'text-slate-500 hover:text-slate-300'
+          }`}
+        >
+          <div className={`p-1 rounded-full ${activeTab === 'dashboard' ? 'bg-red-500/15' : ''}`}>
+            <Shield className="w-4 h-4" />
+          </div>
+          <span className="text-[10px] mt-0.5">SOS</span>
+        </button>
+
+        <button
+          onClick={() => {
+            if ('vibrate' in navigator) navigator.vibrate(30);
+            setActiveTab('contacts');
+          }}
+          className={`flex flex-col items-center justify-center py-1 px-2 rounded-xl transition cursor-pointer min-w-[58px] ${
+            activeTab === 'contacts'
+              ? 'text-rose-400 font-bold'
+              : 'text-slate-500 hover:text-slate-300'
+          }`}
+        >
+          <div className={`p-1 rounded-full ${activeTab === 'contacts' ? 'bg-rose-500/15' : ''}`}>
+            <Heart className="w-4 h-4" />
+          </div>
+          <span className="text-[10px] mt-0.5">Circle</span>
+        </button>
+
+        <button
+          onClick={() => {
+            if ('vibrate' in navigator) navigator.vibrate(30);
+            setActiveTab('community-alerts');
+          }}
+          className={`flex flex-col items-center justify-center py-1 px-2 rounded-xl transition cursor-pointer min-w-[58px] ${
+            activeTab === 'community-alerts'
+              ? 'text-red-400 font-bold'
+              : 'text-slate-500 hover:text-slate-300'
+          }`}
+        >
+          <div className={`p-1 rounded-full ${activeTab === 'community-alerts' ? 'bg-red-500/15' : ''}`}>
+            <Radio className="w-4 h-4" />
+          </div>
+          <span className="text-[10px] mt-0.5">Alerts</span>
+        </button>
+
+        <button
+          onClick={() => {
+            if ('vibrate' in navigator) navigator.vibrate(30);
+            setActiveTab('ngos');
+          }}
+          className={`flex flex-col items-center justify-center py-1 px-2 rounded-xl transition cursor-pointer min-w-[58px] ${
+            activeTab === 'ngos'
+              ? 'text-indigo-400 font-bold'
+              : 'text-slate-500 hover:text-slate-300'
+          }`}
+        >
+          <div className={`p-1 rounded-full ${activeTab === 'ngos' ? 'bg-indigo-500/15' : ''}`}>
+            <Building2 className="w-4 h-4" />
+          </div>
+          <span className="text-[10px] mt-0.5">Stations</span>
+        </button>
+
+        <button
+          onClick={() => {
+            if ('vibrate' in navigator) navigator.vibrate(30);
+            setActiveTab('widgets');
+          }}
+          className={`flex flex-col items-center justify-center py-1 px-1.5 rounded-xl transition cursor-pointer min-w-[50px] ${
+            activeTab === 'widgets'
+              ? 'text-amber-400 font-bold'
+              : 'text-slate-500 hover:text-slate-300'
+          }`}
+        >
+          <div className={`p-1 rounded-full ${activeTab === 'widgets' ? 'bg-amber-500/15' : ''}`}>
+            <Smartphone className="w-4 h-4" />
+          </div>
+          <span className="text-[9px] mt-0.5">Android</span>
+        </button>
+
+        <button
+          onClick={() => {
+            if ('vibrate' in navigator) navigator.vibrate(30);
+            setActiveTab('settings');
+          }}
+          className={`flex flex-col items-center justify-center py-1 px-1.5 rounded-xl transition cursor-pointer min-w-[50px] ${
+            activeTab === 'settings'
+              ? 'text-emerald-400 font-bold'
+              : 'text-slate-500 hover:text-slate-300'
+          }`}
+        >
+          <div className={`p-1 rounded-full ${activeTab === 'settings' ? 'bg-emerald-500/15' : ''}`}>
+            <Sliders className="w-4 h-4" />
+          </div>
+          <span className="text-[9px] mt-0.5">Settings</span>
+        </button>
+      </div>
+
+      {/* ANDROID NATIVE FAKE CALL ESCAPE SCREEN */}
+      <AndroidFakeCall 
+        isOpen={isFakeCallOpen} 
+        onClose={() => setIsFakeCallOpen(false)} 
+      />
     </div>
   );
 }

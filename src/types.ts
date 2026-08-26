@@ -28,6 +28,9 @@ export interface AudioRecord {
 export interface AppSettings {
   triggerPhrase: string;
   shakeSensitivity: number; // m/s^2 acceleration threshold
+  shakeCountRequired?: number; // consecutive shakes required to prevent accidental triggers (2-5)
+  voiceSensitivity?: 'strict' | 'flexible'; // strict exact match vs flexible phrase inclusion
+  wakeWordLanguage?: string; // language locale for Speech Recognition
   isStealthMode: boolean;
   decoyType: 'calculator' | 'news';
   autoRecordDurationSec: number;

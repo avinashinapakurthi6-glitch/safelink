@@ -4,7 +4,7 @@ import {
   ShieldAlert, ShieldCheck, Heart, Volume2, Mic, Activity, 
   MapPin, Radio, Wifi, WifiOff, RefreshCw, EyeOff, AlertTriangle,
   Play, Square, Compass, Download, Info, Check, Copy, Send, Smartphone, Mail, Plus, ExternalLink,
-  ZoomIn, ZoomOut, Map
+  ZoomIn, ZoomOut, Map, Sliders, Sparkles
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 
@@ -22,6 +22,7 @@ interface DashboardProps {
   onAddDispatchLog?: (log: string) => void;
   onSaveContacts?: (updated: EmergencyContact[]) => void;
   activeSOSSessionId?: string | null;
+  onNavigateTab?: (tab: string) => void;
 }
 
 const getSmsUrl = (phone: string, body: string) => {
@@ -47,7 +48,8 @@ export default function Dashboard({
   onAddAudioRecord,
   onAddDispatchLog,
   onSaveContacts,
-  activeSOSSessionId
+  activeSOSSessionId,
+  onNavigateTab
 }: DashboardProps) {
   // Navigation tabs for settings
   const [isListening, setIsListening] = useState(false);
@@ -115,24 +117,30 @@ export default function Dashboard({
     };
   }, []);
 
-  // Initialize Speech Recognition
+  // Initialize Speech Recognition with dynamic language & matching mode
   useEffect(() => {
     const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
     if (SpeechRecognition) {
       const rec = new SpeechRecognition();
       rec.continuous = true;
       rec.interimResults = true;
-      rec.lang = 'en-US';
+      rec.lang = settings.wakeWordLanguage || 'en-US';
 
       rec.onresult = (event: any) => {
         const transcript = Array.from(event.results)
           .map((result: any) => result[0].transcript)
-          .join('')
+          .join(' ')
           .toLowerCase();
 
-        const trigger = settings.triggerPhrase.toLowerCase();
-        if (transcript.includes(trigger)) {
-          onTriggerSOS(`Voice Trigger Keyphrase: "${settings.triggerPhrase}" detected`);
+        const trigger = (settings.triggerPhrase || '').trim().toLowerCase();
+        if (!trigger) return;
+
+        const isMatch = settings.voiceSensitivity === 'strict'
+          ? transcript.endsWith(trigger) || transcript === trigger
+          : transcript.includes(trigger);
+
+        if (isMatch) {
+          onTriggerSOS(`Voice Wake-Word: "${settings.triggerPhrase}" detected`);
           if (settings.useBeepOnTriggers) {
             playAlertSound(880, 0.4);
           }
@@ -140,9 +148,8 @@ export default function Dashboard({
       };
 
       rec.onerror = (e: any) => {
-        console.error('Speech Recognition Error:', e);
         if (e.error !== 'no-speech') {
-          setSpeechError(`Speech recognition interrupted: ${e.error}`);
+          setSpeechError(`Speech recognition notice: ${e.error}`);
         }
       };
 
@@ -159,7 +166,7 @@ export default function Dashboard({
 
       recognitionRef.current = rec;
     } else {
-      setSpeechError('Speech recognition is not fully supported in this browser. Manual and gesture triggers remain active.');
+      setSpeechError('Web Speech API is not fully supported in this browser. Gesture triggers remain active.');
     }
 
     return () => {
@@ -167,7 +174,7 @@ export default function Dashboard({
         recognitionRef.current.abort();
       }
     };
-  }, [settings.triggerPhrase, isListening, settings.useBeepOnTriggers]);
+  }, [settings.triggerPhrase, settings.wakeWordLanguage, settings.voiceSensitivity, isListening, settings.useBeepOnTriggers]);
 
   // Handle Speech listening toggle
   useEffect(() => {
@@ -228,7 +235,7 @@ export default function Dashboard({
     setAudioLevel(0);
   };
 
-  // Device motion shake detection
+  // Device motion shake detection with customizable threshold and consecutive shake filter
   useEffect(() => {
     let lastX: number | null = null;
     let lastY: number | null = null;
@@ -236,7 +243,7 @@ export default function Dashboard({
     let lastUpdate = 0;
 
     const handleMotionEvent = (event: DeviceMotionEvent) => {
-      const acceleration = event.accelerationIncludingGravity;
+      const acceleration = event.accelerationIncludingGravity || event.acceleration;
       if (!acceleration) return;
 
       const currentTime = Date.now();
@@ -250,7 +257,7 @@ export default function Dashboard({
 
         if (lastX !== null && lastY !== null && lastZ !== null) {
           const speed = Math.abs(x + y + z - lastX - lastY - lastZ) / diffTime * 10000;
-          const limit = settings.shakeSensitivity * 1.5; // Adjust calibration multiplier
+          const limit = settings.shakeSensitivity * 1.5; // Calibrated multiplier
 
           if (speed > limit) {
             setShakeThresholdCount(prev => prev + 1);
@@ -262,10 +269,10 @@ export default function Dashboard({
       }
     };
 
-    // Auto-clear shake progress after period of calm
+    // Auto-clear shake progress after period of calm (2.5s window)
     const timer = setInterval(() => {
       setShakeThresholdCount(prev => (prev > 0 ? prev - 1 : 0));
-    }, 2000);
+    }, 2500);
 
     window.addEventListener('devicemotion', handleMotionEvent);
     return () => {
@@ -276,14 +283,15 @@ export default function Dashboard({
 
   // Trigger SOS when shake count reaches limit
   useEffect(() => {
-    if (shakeThresholdCount >= 4) {
+    const requiredShakes = settings.shakeCountRequired || 3;
+    if (shakeThresholdCount >= requiredShakes) {
       setShakeThresholdCount(0);
-      onTriggerSOS('Shake Motion Gestures Detected');
+      onTriggerSOS(`Physical Shake Gesture Triggered (${requiredShakes} Reversals @ ${settings.shakeSensitivity} m/s²)`);
       if (settings.useBeepOnTriggers) {
         playAlertSound(1200, 0.5);
       }
     }
-  }, [shakeThresholdCount, settings.useBeepOnTriggers, onTriggerSOS]);
+  }, [shakeThresholdCount, settings.shakeCountRequired, settings.shakeSensitivity, settings.useBeepOnTriggers, onTriggerSOS]);
 
   // Audio level alert sound utility
   const playAlertSound = (freq: number, duration: number) => {
@@ -316,6 +324,32 @@ export default function Dashboard({
       setGpsError('');
 
       if ('geolocation' in navigator) {
+        // Fetch GPS coordinates immediately to prevent fallback/default location delay
+        navigator.geolocation.getCurrentPosition(
+          (position) => {
+            const { latitude, longitude, accuracy } = position.coords;
+            setCurrentCoords({ lat: latitude, lng: longitude, acc: Math.round(accuracy) });
+            setGpsLoading(false);
+
+            // Log coordinate changes
+            const newLog: LocationLog = {
+              id: crypto.randomUUID(),
+              latitude,
+              longitude,
+              accuracy: Math.round(accuracy),
+              timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+              status: isSOSActive ? 'sos' : isUncomfortableMode ? 'uncomfortable' : 'normal'
+            };
+            onAddLocationLog(newLog);
+          },
+          (err) => {
+            console.warn('Initial getCurrentPosition failed, falling back to watchPosition:', err);
+            // Don't set error here as watchPosition might still succeed
+          },
+          { enableHighAccuracy: true, timeout: 5000, maximumAge: 0 }
+        );
+
+        // Start watching for continuous breadcrumb updates
         watchId = navigator.geolocation.watchPosition(
           (position) => {
             const { latitude, longitude, accuracy } = position.coords;
@@ -334,7 +368,7 @@ export default function Dashboard({
             onAddLocationLog(newLog);
           },
           (err) => {
-            console.error('Geolocation failed:', err);
+            console.error('Continuous geolocation failed:', err);
             setGpsError(`GPS Access Refused: ${err.message}. Ensure location is enabled on your device.`);
             setGpsLoading(false);
           },
@@ -803,7 +837,7 @@ export default function Dashboard({
                   {contacts.filter(c => c.isActive && c.phone).map((c) => (
                     <a
                       key={c.id}
-                      href={getSmsUrl(c.phone, `URGENT SOS FOR ${c.name}! I feel unsafe. My live coords: https://www.google.com/maps?q=${currentCoords?.lat || '0'},${currentCoords?.lng || '0'}`)}
+                      href={getSmsUrl(c.phone, `SOS! I feel unsafe. My live coords: https://www.google.com/maps?q=${currentCoords?.lat || '0'},${currentCoords?.lng || '0'}`)}
                       className="px-3 py-1.5 bg-amber-500 text-slate-950 text-[10px] font-extrabold rounded-lg hover:bg-amber-400 transition flex items-center gap-1 shadow-md"
                     >
                       <span>Text {c.name}</span>
@@ -853,19 +887,31 @@ export default function Dashboard({
           <div className="flex items-center justify-between">
             <h3 className="text-sm font-semibold uppercase tracking-wider text-slate-300 flex items-center gap-2 font-display">
               <Mic className="w-4 h-4 text-emerald-400" />
-              Voice Command Activation
+              Voice Command Wake-Word
             </h3>
-            <button
-              onClick={() => setIsListening(!isListening)}
-              className={`px-3 py-1 rounded-full text-[10px] font-bold transition flex items-center gap-1 ${
-                isListening
-                  ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/30'
-                  : 'bg-slate-950 text-slate-500 border border-slate-850 hover:bg-slate-900'
-              }`}
-            >
-              <Volume2 className="w-3.5 h-3.5" />
-              {isListening ? 'LISTENING' : 'ACTIVATE VOICE'}
-            </button>
+            <div className="flex items-center gap-1.5">
+              {onNavigateTab && (
+                <button
+                  onClick={() => onNavigateTab('settings')}
+                  className="px-2 py-1 bg-slate-950 hover:bg-slate-900 border border-slate-800 text-[10px] text-emerald-400 rounded-lg transition flex items-center gap-1"
+                  title="Open full Voice Calibration Studio"
+                >
+                  <Sliders className="w-3 h-3" />
+                  <span>Calibrate</span>
+                </button>
+              )}
+              <button
+                onClick={() => setIsListening(!isListening)}
+                className={`px-3 py-1 rounded-full text-[10px] font-bold transition flex items-center gap-1 cursor-pointer ${
+                  isListening
+                    ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/30 animate-pulse'
+                    : 'bg-slate-950 text-slate-500 border border-slate-850 hover:bg-slate-900'
+                }`}
+              >
+                <Volume2 className="w-3.5 h-3.5" />
+                {isListening ? 'LISTENING' : 'ACTIVATE VOICE'}
+              </button>
+            </div>
           </div>
 
           <p className="text-xs text-slate-400 leading-normal">
@@ -877,9 +923,9 @@ export default function Dashboard({
               <div className="flex items-center justify-between text-[10px]">
                 <span className="text-slate-400 flex items-center gap-1">
                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                  Voice Analyzer Active
+                  Voice Analyzer Active ({settings.wakeWordLanguage || 'en-US'})
                 </span>
-                <span className="text-slate-500">Input Amplitude</span>
+                <span className="text-slate-500">Amplitude: {audioLevel}%</span>
               </div>
               
               {/* Voice feedback slider bar */}
@@ -899,14 +945,15 @@ export default function Dashboard({
           )}
 
           <div className="space-y-1.5">
-            <label className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider block">
-              Emergency Safe Word
-            </label>
+            <div className="flex justify-between items-center text-[10px] font-semibold text-slate-400 uppercase tracking-wider">
+              <span>Emergency Safe Word</span>
+              <span className="text-emerald-400 font-mono">"{settings.triggerPhrase}"</span>
+            </div>
             <input
               type="text"
               value={settings.triggerPhrase}
               onChange={(e) => onUpdateSettings({ ...settings, triggerPhrase: e.target.value })}
-              className="w-full text-xs px-3 py-2 bg-slate-950 border border-slate-850 focus:border-red-500/55 rounded-xl text-slate-100 outline-none transition"
+              className="w-full text-xs px-3.5 py-2 bg-slate-950 border border-slate-850 focus:border-emerald-500/55 rounded-xl text-slate-100 outline-none transition font-medium"
               placeholder='e.g., help help'
             />
           </div>
@@ -914,13 +961,25 @@ export default function Dashboard({
 
         {/* PANIC MOTION & GESTURES (SHAKE, TRIPLE-TAP) */}
         <div className="bg-slate-900/40 border border-slate-800 rounded-3xl p-5 space-y-4">
-          <h3 className="text-sm font-semibold uppercase tracking-wider text-slate-300 flex items-center gap-2 font-display">
-            <Activity className="w-4 h-4 text-emerald-400" />
-            Panic Gesture Listeners
-          </h3>
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm font-semibold uppercase tracking-wider text-slate-300 flex items-center gap-2 font-display">
+              <Activity className="w-4 h-4 text-amber-400" />
+              Shake-to-SOS & Panic Gestures
+            </h3>
+            {onNavigateTab && (
+              <button
+                onClick={() => onNavigateTab('settings')}
+                className="px-2 py-1 bg-slate-950 hover:bg-slate-900 border border-slate-800 text-[10px] text-amber-400 rounded-lg transition flex items-center gap-1"
+                title="Open physical force calibration tester"
+              >
+                <Sliders className="w-3 h-3" />
+                <span>Calibrate</span>
+              </button>
+            )}
+          </div>
           
           <p className="text-xs text-slate-400 leading-normal">
-            Trigger automatic SOS alerts when you shake your device in emergency conditions or triple-tap anywhere on the main app background.
+            Trigger automatic SOS alerts when you shake your device in emergency conditions or double-tap shortcut tiles.
           </p>
 
           {/* Triple tap safety test */}
@@ -940,12 +999,12 @@ export default function Dashboard({
           <div className="space-y-2">
             <div className="flex justify-between items-center">
               <label className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider block">
-                Accelerometer Shake Sensitivity ({settings.shakeSensitivity})
+                Force Calibration ({settings.shakeSensitivity} m/s² • {settings.shakeCountRequired || 3} Reversals)
               </label>
               
               {shakeThresholdCount > 0 && (
-                <span className="text-[9px] bg-red-500/10 text-red-400 font-mono px-2 py-0.5 rounded-full font-bold">
-                  Shake Index: {shakeThresholdCount}/4
+                <span className="text-[9px] bg-amber-500/10 text-amber-400 font-mono px-2 py-0.5 rounded-full font-bold">
+                  Shake Progress: {shakeThresholdCount}/{settings.shakeCountRequired || 3}
                 </span>
               )}
             </div>
@@ -956,13 +1015,13 @@ export default function Dashboard({
               max="50"
               value={settings.shakeSensitivity}
               onChange={(e) => onUpdateSettings({ ...settings, shakeSensitivity: Number(e.target.value) })}
-              className="w-full accent-emerald-500 bg-slate-950 h-1 rounded-lg outline-none transition"
+              className="w-full accent-amber-500 bg-slate-950 h-1.5 rounded-lg outline-none transition cursor-pointer"
             />
             
             <div className="flex justify-between text-[9px] text-slate-500 font-mono">
-              <span>FIRM SHAKE (SENSITIVE)</span>
-              <span>CALIBRATED ACCELERATION</span>
-              <span>VIOLENT SHAKE (STIFF)</span>
+              <span>10 m/s² (SENSITIVE)</span>
+              <span>25 m/s² (BALANCED)</span>
+              <span>50 m/s² (VIOLENT)</span>
             </div>
           </div>
         </div>
